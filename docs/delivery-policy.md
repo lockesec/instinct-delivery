@@ -36,7 +36,7 @@ Settings (environment):
 | `INSTINCT_BASH_EDITS` | on | `off` |
 | `INSTINCT_MATCH_BUDGET_MS` | 1000 | `0` or `off`: matching is unbounded (see [rules](rules.md)) |
 | `INSTINCT_STATE_DIR` | `$XDG_STATE_HOME/instinct-delivery` | must be an absolute path (`~` is expanded). A relative value is ignored, with a note on stderr, because it would resolve against the project directory, which can be a cloned repository. A relative `XDG_STATE_HOME` is ignored too |
-| `INSTINCT_STATE_KEEP_DAYS` | 7 | session state files older than this are pruned |
+| `INSTINCT_STATE_KEEP_DAYS` | 7 | session state files older than this many days are pruned; `0` turns pruning off. A session's lock file is removed only when it is old, unheld, and its state file is gone or as old |
 
 Suppression is per session, and per agent when the payload carries an `agent_id` (a subagent has
 its own context, so it gets the full text once too). Editing a rule's text makes it a first fire

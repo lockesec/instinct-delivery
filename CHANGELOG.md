@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.2.0 (2026-12-06)
+
+### Fixes
+
+- **A quote in a Bash `description` no longer defeats command-anchored rules.** Content patterns were
+  searched in the command and description joined, so an apostrophe in the description shifted the
+  quote balance the shipped shell rules (`credential-file-shell-read`, `remote-script-pipe`,
+  `wallet-keystore-shell-read`, `credential-path-inventory`) rely on after `\A`. For a Bash call a pattern
+  is now tried on the `command` alone, then on the rest of the text alone; a rule that matches words in
+  the description still fires. Every command-anchored shipped rule is tested with quote-bearing
+  descriptions.
+- **The hook says when its input was not JSON.** Malformed JSON, or JSON that is not an object, used to
+  exit silently with no log row. It now prints the same `NOT EVALUATED` line as the other unreadable
+  inputs and logs it (`doctor` reports it). Empty input stays silent.
+- **`match_paths` tokens match however the path is spelled.** A token is tried on the path as written and
+  with `//`, `/./` and `..` resolved, so `src//app/x.py` no longer slips past a `src/app/` rule.
+- **Pruning no longer removes a live session's lock or all state.** A session's `.lock` file is removed
+  only when it is old, not held, and its state file is gone or as old; taking a lock refreshes its age.
+  `INSTINCT_STATE_KEEP_DAYS=0` now turns pruning off instead of deleting every session's state.
+- **More shell write forms are read:** `> ${VAR}/path`, an unquoted `->` (a redirect at its `>`, as in
+  bash), `open(path, mode='w')` in a `python -` body, `python -c '...'` programs (also `-Sc`, `-B -c`),
+  and shell flag clusters such as `bash -ce '...'`.
+
+### Behaviour changes
+
+- A command that contains an unquoted `->` (for example `echo a -> f`) is now read as a write of `f`,
+  as bash runs it. It was read as prose before.
+- `match_exclude` is documented as searching the whole call: a `# tests/` comment appended to a command
+  silences the rule. For a safety rule on file paths use `match_exclude_names`.
+
 ## 0.1.1 (2026-11-09)
 
 - Python 3.11 or newer is required (3.9 and 3.10 are end-of-life). CI tests 3.11 to 3.14 on `ubuntu-latest`.

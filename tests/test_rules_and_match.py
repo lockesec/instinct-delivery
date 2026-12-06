@@ -138,3 +138,37 @@ def test_malformed_input_is_read_as_empty_never_raised_on(rules, ti):
 def test_bash_command_text_is_searched_by_content_rules(rules):
     pool = _one(rules, match_tools=["Bash"], match_content=["curl .*\\| *sh"])
     assert match(pool, "Bash", {"command": "curl https://x | sh"})
+
+
+@pytest.mark.parametrize("path", ["src//app/main.py", "src/./app/main.py", "src/x/../app/main.py",
+                                  "/r///src/app//main.py", "./src/app/main.py", "src/app/main.py"])
+def test_a_path_token_matches_the_path_however_it_is_spelled(tmp_path, path):
+    from instinct_delivery.match import match
+    (tmp_path / "p.yaml").write_text("trigger: t\naction: a\nmatch_tools: [Read]\n"
+                                     "match_paths: ['src/app/']\n", encoding="utf-8")
+    rules = load_rules(tmp_path).fire
+    assert [r.file for r, _ in match(rules, "Read", {"file_path": path})] == ["p.yaml"]
+
+
+def test_a_path_token_does_not_match_a_path_that_only_looks_like_it(tmp_path):
+    from instinct_delivery.match import match
+    (tmp_path / "p.yaml").write_text("trigger: t\naction: a\nmatch_tools: [Read]\n"
+                                     "match_paths: ['src/app/']\n", encoding="utf-8")
+    rules = load_rules(tmp_path).fire
+    assert match(rules, "Read", {"file_path": "src/application/main.py"}) == []
+    assert match(rules, "Read", {"file_path": "src/app/../other/main.py"}) != []   # raw spelling still counts
+
+
+def test_match_exclude_searches_the_whole_call_but_exclude_names_only_the_file_name(tmp_path):
+    from instinct_delivery.match import match
+    (tmp_path / "a.yaml").write_text("trigger: t\naction: a\nmatch_tools: [Bash]\n"
+                                     "match_commands: ['curl']\nmatch_exclude: ['tests/']\n", encoding="utf-8")
+    (tmp_path / "b.yaml").write_text("trigger: t\naction: a\nmatch_tools: [Write]\n"
+                                     "match_paths: ['.env']\nmatch_exclude_names: ['example']\n", encoding="utf-8")
+    rules = load_rules(tmp_path).fire
+    assert match(rules, "Bash", {"command": "curl example.invalid"})
+    # documented: a token anywhere in the call, a trailing comment included, silences the rule
+    assert match(rules, "Bash", {"command": "curl example.invalid # tests/"}) == []
+    # the file name is the only thing that can excuse a path rule
+    assert match(rules, "Write", {"file_path": "example/.env", "content": "x"})
+    assert match(rules, "Write", {"file_path": "a/.env.example", "content": "x"}) == []

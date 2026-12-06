@@ -85,10 +85,10 @@ status: active                        # active | candidate | retired | ...
 | Key | Meaning |
 |---|---|
 | `match_tools` | Required. The rule can only fire on these tools (exact, case-sensitive). A file a Bash command visibly writes is also matched: as a `Write` for a rule scoped to `Write`, as an `Edit` for a rule scoped to `Edit` and not `Write`; a rule scoped to neither does not fire on it. Which commands count as writes, and which do not, is listed under "Bash writes" below. |
-| `match_paths` | Substrings of the call's path. The path fields read are `file_path`, `notebook_path`, `path` and each `file_path` in `edits`. |
-| `match_content` | Regexes, case-insensitive, over the call's text: `content`, `new_string`, `old_string`, `new_source`, `pattern`, `prompt`, `query`, `url`, `description`, the Bash `command`, the strings inside `edits`, and every string in any other argument, however nested (an MCP tool names its own arguments; up to 10,000 strings). |
+| `match_paths` | Substrings of the call's path. The path fields read are `file_path`, `notebook_path`, `path` and each `file_path` in `edits`. A token is tried against the path as written and with `//`, `/./` and `..` resolved (`src//app/x.py` and `src/x/../app/x.py` both hold `src/app/`); matching stays case-sensitive. |
+| `match_content` | Regexes, case-insensitive, over the call's text: `content`, `new_string`, `old_string`, `new_source`, `pattern`, `prompt`, `query`, `url`, `description`, the Bash `command`, the strings inside `edits`, and every string in any other argument, however nested (an MCP tool names its own arguments; up to 10,000 strings). For a Bash call each pattern is tried on the `command` alone and then on the rest of the text (the `description` and any other arguments) alone, never on the two joined, so a quote in the description cannot move where a command-anchored pattern (`\A`, balanced-quote prefixes) starts or ends, while a rule that matches words in the description still does. |
 | `match_commands` | Substrings of the Bash command. Bash only. |
-| `match_exclude` | Substrings; any one found in the command, paths or text silences the rule, including a hit through a file the Bash command writes. Checked first. The call can contain these words on purpose, so never use this to excuse a security rule: use `match_exclude_names`. |
+| `match_exclude` | Substrings; any one found in the command, paths or text silences the rule, including a hit through a file the Bash command writes. Checked first. The call can contain these words on purpose: a trailing `# tests/` comment on a command, or a `tests/` string in an argument, silences the rule just as a real path does, because the whole call is searched, not one field. So never use this to excuse a security rule: use `match_exclude_names`, which looks only at a path's file name and which nothing else in the call can satisfy. A rule on Bash commands has no path to name, so for those narrow the `match_content` pattern itself (a negative lookahead) instead of excluding. |
 | `match_exclude_names` | Substrings of a path's file name, after `..` is resolved. A path whose name holds one does not count; if every path in the call is excused, the rule stays silent. Nothing else in the call can excuse it. |
 | `confidence` | A finite number, or absent. Ranks rules when the budget is tight. |
 | `status` | `active`/`validated` fire; `candidate` shadows; `retired`, `retiring`, `rejected`, `archived`, `expired` never load. Blank means active. |
@@ -270,8 +270,9 @@ Read as writes:
   a `python -` elsewhere on the line nor `cat python3 -` makes a body Python. The literal targets
   are found anywhere in the body, comments and docstrings included, and when a body writes but no
   literal target is found, every quoted path-like literal in it is claimed: both over-approximate
-  and can name a file it only reads. Not read: a body piped in (`cat <<E | python3 -`), an f-string
-  or keyword `mode=` in `open()`.
+  and can name a file it only reads. `open('x', mode='w')` is read like `open('x', 'w')`. A `python -c '...'`
+  program (also `-Sc`, `-B -c`, behind the wrappers above) is read the same way. Not read: a body piped in
+  (`cat <<E | python3 -`), an f-string, a path held in a variable the body computes.
 
 Found behind a prefix: inside `if`/`then`/`else`/`elif`/`while`/`until`/`do` (`for`, `case`, `{ }`,
 `( )`, a function body `f() { ...; }`), after `!`, `VAR=value` assignments, and the wrappers `sudo`
@@ -288,15 +289,14 @@ writes nothing and nested escaped backticks are read as commands.
 Not writes: a redirect inside quotes or after an escape (`\>`); anything after an unquoted `#` (a
 comment); `$(( ))`, `(( ))`, `[[ ]]`, a parameter expansion `${ }` and legacy arithmetic `$[ ]`
 (a `>` inside `echo ${x#*>}` is not a redirect; quotes nested in a double-quoted `${ }` start
-fresh, so `echo "${y:-"a > b"}"` holds no redirect); an arrow `->` (bash itself would redirect at the `>`; this
-reads it as prose); a stderr redirect (`2>f`) and a dup (`>&2`); the sinks `/dev/null`, `/dev/stdout`, `/dev/stderr`, `/dev/stdin`, `/dev/tty` and
-`/dev/fd/N`; a bare `$VAR` target and a `${VAR}/...` target (`$VAR/rest` is read, with `$VAR` kept as written); a target containing a command substitution (`>out_$(date).txt`: the
+fresh, so `echo "${y:-"a > b"}"` holds no redirect); a stderr redirect (`2>f`) and a dup (`>&2`); the sinks `/dev/null`, `/dev/stdout`, `/dev/stderr`, `/dev/stdin`, `/dev/tty` and
+`/dev/fd/N`; a bare `$VAR` or `${VAR}` target (`$VAR/rest` and `${VAR}/rest` are read, with the variable kept as written; a `${VAR:-x}/rest` target is not); a target containing a command substitution (`>out_$(date).txt`: the
 inner command is still read). A digit ending a word is not an fd, so `echo abc12>f` is a write
 to `f` (content `abc12`). `(( x )) > f` is read like any redirected group: `f`, unknown content.
 
 Also read, content unknown: any command with a stdout redirect (`ls > f`, `python x.py > f`, `: > f`,
 `exec > f`, `if ...; fi > f`), and the destination of `cp`, `mv`, `install`, `ln`, `dd of=`, `curl -o`
-and `wget -O`. The string given to `eval`, `bash -c '...'` and `sh -c '...'` is read as a command, when
+and `wget -O`. The string given to `eval`, `bash -c '...'` and `sh -c '...'` (also with other flags in the same cluster: `-ce`, `-lc`) is read as a command, when
 it is written out rather than held in a variable, and behind `timeout` and `su -c`. Only stdout redirects count: `2> f` and `3> f` are not read.
 
 Known NOT read (no write is claimed): `xargs`; `find -exec`; `ssh`; other files `curl` and `wget` write (`curl -D`, `-c`, `--output-dir`, `wget -o`), a second `curl -o`; a `python3 <<EOF` heredoc without the `-`; `git` and

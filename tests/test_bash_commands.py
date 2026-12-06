@@ -40,7 +40,6 @@ def test_a_heredoc_tee_is_reported_once_with_its_body():
 NOT_WRITES = [
     "echo $((x > 5))",
     "echo $(( x > 5 ))",
-    "echo a -> b.py",
     "echo $(cat x > y.py)x",       # the redirect target is y.py, never `y.py)`
     "echo $(( 1 ))",
     "echo ((a > b))",
@@ -63,7 +62,6 @@ def test_no_phantom_write_paths(cmd):
 def test_arithmetic_comparison_is_not_a_write():
     assert write_targets("echo $((x > 5))") == []
     assert write_targets("echo $(( 3 > 2 ))") == []
-    assert write_targets("echo a -> b.py") == []
 
 
 def test_a_command_substitution_is_its_own_segment():

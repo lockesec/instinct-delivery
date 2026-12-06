@@ -150,7 +150,7 @@ def recover(rule, tool, ti, bash_writes: bool = True, logged=None):
     if not ev.matched_pattern:
         tok = ev.matched_path or ev.matched_command
         return ("literal", tok) if tok else ("not_recovered", None)
-    texts = [describe(tool, ti).text]
+    texts = list(describe(tool, ti).search_texts)
     if bash_writes and tool == "Bash" and isinstance(ti, dict):
         try:
             texts += [c for _, c in write_targets(ti.get("command") or "")]

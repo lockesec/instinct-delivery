@@ -648,6 +648,8 @@ WRITES = [
     "echo $(echo a > out.txt)", "echo `echo a > out.txt`", "echo a; echo b > out.txt",
     "false || echo a > out.txt", "echo abc12>out.txt", "echo a \\\n> out.txt",
     "echo a >out.txt >&2", "echo a > ok.txt > out.txt",
+    "echo a -> out.txt", "echo a > ${HOME}/out.txt",
+    "python3 -c \"open('out.txt', 'w').write('x')\"",
     "python3 - <<EOF\nopen('out.txt', 'w').write('x')\nEOF",
     "python3 - <<EOF\nfrom pathlib import Path\nPath('out.txt').write_text('x')\nEOF",
 ]
@@ -656,7 +658,7 @@ NOT_WRITES = [
     "echo a 2> out.txt", "echo a 2>out.txt", "echo a 3> out.txt", "echo a >&2",
     "echo a > /dev/null", "echo a > /dev/stdout", "echo a > /dev/stderr", "echo a > /dev/tty",
     "echo a > /dev/fd/3", "echo a > $OUT", "echo a > ${OUT}", "echo $((1 > 2))", "echo ${x#*>}",
-    "[[ 1 > 2 ]]", "echo a -> out.txt", "cat out.txt", "ls out.txt", "grep x out.txt",
+    "[[ 1 > 2 ]]", "cat out.txt", "ls out.txt", "grep x out.txt",
     "git checkout out.txt", "vim out.txt", "xargs touch out.txt", "find . -exec touch out.txt {} +",
     "ssh host 'echo a > out.txt'", "curl -D out.txt http://192.0.2.1/x", "wget -o out.txt http://192.0.2.1/x",
     "cat <<EOF\nout.txt > x\nEOF",
@@ -893,14 +895,20 @@ def test_a_relative_state_dir_is_ignored_with_a_note(rel):
 @given(raw=st.one_of(st.text(max_size=30), st.integers().map(str), st.lists(st.integers()).map(json.dumps),
                      st.just("{"), st.just("null"), st.just("{}")))
 @PROP
-def test_the_hook_ignores_bad_input_silently(raw):
+def test_the_hook_never_blocks_on_bad_input_and_says_when_it_could_not_read_it(raw):
     with box(WD) as (rules, state):
         rule(rules, "r")
         out, err = io.StringIO(), io.StringIO()
         rc = hook.main(stdin=io.StringIO(raw), stdout=out, stderr=err,
                        settings=Settings(rules_dir=rules, state_dir=state))
         assert rc == 0 and out.getvalue() == ""
-        assert not (state / "activations.jsonl").exists()
+        try:
+            readable = isinstance(json.loads(raw), dict)
+        except ValueError:
+            readable = False
+        unread = bool(raw.strip()) and not readable
+        assert ("NOT EVALUATED" in err.getvalue()) == unread
+        assert (state / "activations.jsonl").exists() == unread
 
 
 def test_the_hook_output_carries_the_advice_and_the_log_row(work):

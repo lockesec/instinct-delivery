@@ -101,6 +101,10 @@ def session_lock(ddir: Path, session_id: str, wait: float | None = None, create:
     while True:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            try:
+                os.utime(fd)           # a lock in use is young: pruning goes by age
+            except (OSError, NotImplementedError, TypeError):
+                pass
             return SessionLock(fd)
         except OSError:
             if time.monotonic() >= deadline:
@@ -281,8 +285,32 @@ def save_state(ddir: Path, session_id: str, state: dict) -> bool:
         return False
 
 
+def _lock_is_free(p: Path) -> bool:
+    """True when nobody holds this lock file right now (it is not opened or created here)."""
+    if fcntl is None:
+        return False
+    try:
+        fd = os.open(p, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0))
+    except OSError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+
+
 def prune_state(ddir: Path, keep_days: float) -> int:
-    """Delete session files (and temp files of a killed hook) not written for keep_days. Returns the count."""
+    """Delete session files (and temp files of a killed hook) not written for keep_days. Returns the count.
+
+    ``keep_days <= 0`` prunes nothing. A session's ``.lock`` goes only when it is old, nobody
+    holds it, and its state file is gone or just as old: a lock a live hook is using, or one
+    whose session is still writing state, stays.
+    """
+    if not keep_days > 0:
+        return 0
     cutoff = time.time() - keep_days * 86400
     n = 0
     try:
@@ -292,9 +320,16 @@ def prune_state(ddir: Path, keep_days: float) -> int:
         return 0
     for p in entries:
         try:
-            if p.stat().st_mtime < cutoff:
-                p.unlink()
-                n += 1
+            if p.stat().st_mtime >= cutoff:
+                continue
+            if p.name.endswith(".json.lock"):
+                twin = p.with_name(p.name[:-len(".lock")])
+                if twin.exists() and twin.stat().st_mtime >= cutoff:
+                    continue
+                if not _lock_is_free(p):
+                    continue
+            p.unlink()
+            n += 1
         except OSError:
             continue
     return n

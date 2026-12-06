@@ -58,3 +58,37 @@ def test_a_rule_hit_by_the_command_is_not_delivered_twice(rules):
     pool = load_rules(rules).fire
     hits = match(pool, "Bash", {"command": "echo secret > f.txt"})
     assert len(hits) == 1 and hits[0][1].via is None
+
+
+@pytest.mark.parametrize("cmd,path", [
+    ("echo x > ${HOME}/.mcp.json", "${HOME}/.mcp.json"),
+    ("echo x >> ${HOME}/.ssh/config", "${HOME}/.ssh/config"),
+    ("echo a -> out.txt", "out.txt"),
+    ("echo a ->out.txt", "out.txt"),
+    ("python3 - <<EOF\nopen('o.txt', mode='w').write('y')\nEOF", "o.txt"),
+    ("python3 - <<EOF\nfrom pathlib import Path\nPath('g.py').write_text('x', encoding='utf-8')\nEOF", "g.py"),
+    ("python3 -c \"open('o.txt', 'w').write('y')\"", "o.txt"),
+    ("python3 -Sc \"open('o.txt', 'w').write('y')\"", "o.txt"),
+    ("python3 -B -c \"open('o.txt', mode='a').write('y')\"", "o.txt"),
+    ("python3 -c 'from pathlib import Path; Path(\"g.py\").write_text(\"x\")'", "g.py"),
+    ("sudo python -c \"open('o.txt', 'w').write('y')\"", "o.txt"),
+    ("bash -ce 'echo x > o.txt'", "o.txt"),
+    ("bash -xc 'echo x > o.txt'", "o.txt"),
+    ("sh -ec 'echo x > o.txt'", "o.txt"),
+])
+def test_forms_that_were_missed_are_read(cmd, path):
+    assert path in [p for p, _ in write_targets(cmd)], write_targets(cmd)
+
+
+@pytest.mark.parametrize("cmd", [
+    "echo x > ${HOME}",                      # a bare variable: no path is claimed
+    "echo x > ${HOME}/$(date)",              # the rest is dynamic
+    "echo x > ${OUT:-/tmp}/f",               # an expansion with a default is not a literal prefix
+    "python3 -c \"print(open('o.txt').read())\"",   # a read
+    "python3 -c \"open('o.txt', 'r').read()\"",
+    "python3 -c \"open('o.txt', mode='r').read()\"",
+    "python3 -m json.tool o.txt",
+    "bash -c 'echo hi'",
+])
+def test_the_new_forms_do_not_claim_writes_that_are_not_there(cmd):
+    assert write_targets(cmd) == [], write_targets(cmd)

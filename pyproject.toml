@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "instinct-delivery"
-version = "0.1.1"
+version = "0.2.0"
 description = "Deterministic lessons at the Claude Code tool call, with a measured delivery policy"
 readme = "README.md"
 license = "Apache-2.0"

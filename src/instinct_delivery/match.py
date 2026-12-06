@@ -16,7 +16,7 @@ payload must not take down the rules that do apply to it.
 
 Evaluation per rule, in file-name order: the tool filter (exact name), then
 the exclusions (a substring anywhere in command, paths or text silences the
-rule before any positive filter), then paths (substring, case-sensitive),
+rule before any positive filter), then paths (substring, case-sensitive; also tried on the normalised path),
 content (regex, case-insensitive) and commands (substring, case-sensitive).
 Kinds AND together; entries within one list OR together. A hit carries
 EVIDENCE: which of the rule's own declared tokens matched, never the call's
@@ -60,6 +60,15 @@ class Call:
     paths: tuple
     text: str
     command: str
+    # What a content pattern is searched in, one string at a time. For a Bash call that is the
+    # command alone, then everything else (description, other arguments) alone, so a quote in the
+    # description cannot shift where a command-anchored pattern (\A, quote balance) starts or ends.
+    # Empty: the one string ``text``.
+    parts: tuple = ()
+
+    @property
+    def search_texts(self) -> tuple:
+        return self.parts or (self.text,)
 
 
 def _s(v) -> str:
@@ -98,10 +107,15 @@ def describe(tool_name, tool_input) -> Call:
                 paths.append(_s(e.get("file_path")))
                 texts += [_s(e.get(k)) for k in EDIT_TEXT_FIELDS]
     command = _s(ti.get("command")) if tool == "Bash" else ""
+    others = _other_strings(ti)
     texts.append(command)
-    texts += _other_strings(ti)
+    texts += others
+    parts = ()
+    if command:
+        rest = "\n".join(t for t in texts[:-1 - len(others)] + others if t)
+        parts = (command,) + ((rest,) if rest else ())
     return Call(tool=tool, paths=tuple(p for p in paths if p),
-                text="\n".join(t for t in texts if t), command=command)
+                text="\n".join(t for t in texts if t), command=command, parts=parts)
 
 
 class MatchTimeout(Exception):
@@ -229,13 +243,16 @@ def _match_rule(rule, call: Call, haystack: str):
         return None
     ev = {"path": paths[0] if paths else None}
     if rule.paths:
-        found = next(((p, cp) for p in rule.paths for cp in paths if p in cp), None)
+        # each declared token is tried against the path as written and as normalised (`//`, `./`
+        # and `..` resolved), so the spelling of a path does not decide whether a rule sees it
+        found = next(((p, cp) for p in rule.paths for cp in paths
+                      if p in cp or p in posixpath.normpath(cp)), None)
         if found is None:
             return None
         ev["matched_path"], ev["path"] = found
     if rule.content:
         pat = next((src for src, rx in zip(rule.content, rule.content_re)
-                    if rx.search(call.text)), None)
+                    if any(rx.search(t) for t in call.search_texts)), None)
         if pat is None:
             return None
         ev["matched_pattern"] = pat

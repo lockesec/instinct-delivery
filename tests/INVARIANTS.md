@@ -76,7 +76,7 @@ Each behaviour the README claims, with the test that fails if it breaks.
 | Rule | Test |
 |---|---|
 | a match emits exactly the PreToolUse context envelope, exit 0 | `test_hook_and_cli.py::test_a_match_emits_exactly_the_context_envelope` |
-| bad input → exit 0, no output; no match → no stdout at all | `test_bad_input_is_exit_0_and_silent`, `test_no_match_writes_no_stdout_at_all` |
+| bad input → exit 0, no output, and (unless empty) said on stderr and logged as not evaluated; no match → no stdout at all | `test_empty_input_is_exit_0_and_silent`, `test_unreadable_input_is_exit_0_but_said_and_logged`, `test_no_match_writes_no_stdout_at_all` |
 | an engine failure → exit 0, nothing half-emitted, cause on stderr | `test_an_engine_failure_is_exit_0_with_nothing_half_emitted` |
 | **the log and state are committed only after the write**: a non-UTF-8 stdout still delivers; a failed write records no row and no state | `test_hardening.py::test_a_non_utf8_stdout_still_delivers_and_exits_0`, `test_a_failed_write_records_no_delivery_and_no_state`, `test_a_successful_write_commits_rows_and_state` |
 | deeply nested input → exit 0, silent | `test_deeply_nested_input_is_exit_0_and_silent` |

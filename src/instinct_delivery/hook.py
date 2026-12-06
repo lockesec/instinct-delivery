@@ -81,9 +81,13 @@ def _main(stdin, stdout, stderr, settings, raw) -> int:
     except UnicodeDecodeError:
         record_unread_input("not valid text", settings, stderr)
         return 0
-    except (ValueError, OSError):
+    except ValueError:
+        record_unread_input("not valid JSON", settings, stderr)
         return 0
+    except OSError:
+        return 0     # stdin closed or unreadable: there is no call to record
     if not isinstance(payload, dict):
+        record_unread_input("not a JSON object", settings, stderr)
         return 0
     try:
         res = run(payload.get("tool_name"), payload.get("tool_input"),

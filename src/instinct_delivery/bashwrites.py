@@ -47,11 +47,12 @@ parentheses.
 
 Not writes: a redirect inside quotes (quotes inside a double-quoted ``${ }`` start fresh, so
 ``"${y:-"a > b"}"`` holds none), ``$(( ))``/``(( ))``/``[[ ]]``/``${ }``/``$[ ]``, an escaped
-``\\>``, anything after an unquoted ``#`` (a comment), an arrow ``->``, a stderr
+``\\>``, anything after an unquoted ``#`` (a comment), a stderr
 redirect (``2>f``, a lone digit token other than 1), a dup (``>&2``). A digit that
 ends a word (``abc12>f``) is not an fd, so that IS a write to ``f``. A target that contains a command
 substitution (``>out_$(date).txt``) or starts with ``$`` is dropped (the inner
-command is still read).
+command is still read), except ``$VAR/rest`` and ``${VAR}/rest``, which are read with the
+variable kept as written. An unquoted ``->`` is a redirect at its ``>``, as in bash.
 
 ``$"text"`` (a locale string) is the text without its ``$``. ``(( x )) > f`` is a redirected group
 (``f``, unknown content); ``A="b" > f`` (an assignment alone, which creates ``f`` empty) is NOT read.
@@ -59,7 +60,8 @@ command is still read).
 Any other command with a stdout redirect (``ls > f``, ``python x.py > f``, ``: > f``, ``exec > f``,
 ``if ...; fi > f``) writes that file, content unknown. So does the destination of ``cp``, ``mv``,
 ``install``, ``ln`` (``-t DIR`` included), ``dd of=``, ``curl -o``/``--output`` and ``wget -O``.
-The string given to ``eval``, ``bash -c``, ``sh -c``, ``zsh -c`` and ``dash -c`` is read as a command.
+The string given to ``eval``, ``bash -c``, ``sh -c``, ``zsh -c`` and ``dash -c`` is read as a command,
+and a ``python -c`` program is read for the files it writes, as a ``python -`` heredoc body is.
 
 NOT read (no write is claimed): ``xargs``,
 ``sh -c '...'``, a ``python`` heredoc without ``-``, ``exec > f``, ``: > f``, ``cp``/``mv``/``dd of=``/``curl -o`` and
@@ -79,11 +81,12 @@ MAX_TERM_LINE = 512            # lines longer than this are never terminators
 ARITH = re.compile(r"\$?\(\((?:[^()]|\([^()]*\))*\)\)")
 SINKS = {"/dev/null", "/dev/stdout", "/dev/stderr", "/dev/stdin", "/dev/tty"}
 SINK_FD = re.compile(r"/dev/fd/\d+\Z")
-PY_WRITE_CALL = re.compile(r"\.write_(?:text|bytes)\(|\bopen\([^(),]*,\s*['\"][wax]b?\+?['\"]")
+PY_WRITE_CALL = re.compile(r"\.write_(?:text|bytes)\(|\bopen\([^(),]*,\s*['\"][wax]b?\+?['\"]"
+                           r"|\bopen\([^()]*\bmode\s*=\s*['\"][wax]")
 PY_PATH_VAR = re.compile(r"(\w+)\s*=\s*Path\(\s*['\"]([^'\"]+)['\"]\s*\)")
-PY_VAR_WRITE = re.compile(r"(\w+)\.write_(?:text|bytes)\(|open\(\s*(\w+)\s*,\s*['\"][wax]")
+PY_VAR_WRITE = re.compile(r"(\w+)\.write_(?:text|bytes)\(|open\(\s*(\w+)\s*,\s*(?:mode\s*=\s*)?['\"][wax]")
 PY_DIRECT = re.compile(r"Path\(\s*['\"]([^'\"]+)['\"]\s*\)\.write_(?:text|bytes)\("
-                       r"|open\(\s*['\"]([^'\"]+)['\"]\s*,\s*['\"][wax]b?\+?['\"]")
+                       r"|open\(\s*['\"]([^'\"]+)['\"]\s*,\s*(?:mode\s*=\s*)?['\"][wax]b?\+?['\"]")
 PY_LITERAL_PATH = re.compile(r"['\"]((?:\.{0,2}/|~/)?[\w.-]+(?:/[\w.-]+)*\.\w{1,8})['\"]")
 BRACE_TOKENS = re.compile(r"\$\{|\{|\}")
 SQUARE_TOKENS = re.compile(r"\$\[|\[|\]")
@@ -930,8 +933,6 @@ def _tokenize(text: str, off: int, raw: str, starts: dict, procs: list, steps: l
             flush()
             closed = ch == ")"
             i += 1
-        elif ch == ">" and i and text[i - 1] == "-":
-            i += 1                                  # `->`, prose: bash would redirect, this does not claim it
         elif ch in "<>":
             if text[i + 1:i + 2] == "(":
                 ps = procsub(i)
@@ -1007,6 +1008,12 @@ def _text(w: Word) -> str:
     return w[0]
 
 
+def _braced_var_path(w) -> bool:
+    """``${HOME}/.mcp.json``: a variable then a literal path, read like ``$HOME/.mcp.json``
+    (the variable stays as written). Only a plain ``${NAME}``: no default, no second expansion."""
+    return bool(w) and bool(BRACED_VAR_PATH.match(w[0]))
+
+
 def _stdout_dests(redirs: list) -> list:
     """Where this command's stdout goes, one entry per redirection that moves it, in order:
     a static path, or None (a dynamic target, or a dup to another descriptor). Bash applies
@@ -1015,7 +1022,7 @@ def _stdout_dests(redirs: list) -> list:
     for op, fd, w in redirs:
         dyn = w is None or w[2]
         if op in (">", ">>", ">|") and fd in (None, 1) or op in ("&>", "&>>"):
-            out.append(None if dyn else w[0])
+            out.append(None if dyn and not _braced_var_path(w) else w[0])
         elif op == ">&" and fd in (None, 1):
             if dyn:
                 out.append(None)
@@ -1230,6 +1237,24 @@ def _fetch_dest(base: str, args: list) -> list:
     return []
 
 
+SHORT_FLAGS_WITH_C = re.compile(r"-[A-Za-z]*c[A-Za-z]*\Z")     # `-c`, `-lc`, `-ce`, `-ec`
+
+
+def _python_c_program(args: list):
+    """The program text of ``python -c '...'`` (also ``-Sc``, ``-B -c``), when it is written out."""
+    i = 0
+    while i < len(args):
+        t, _plain, dyn = args[i]
+        i += 1
+        if t in PY_ARG_OPTS:
+            i += 1
+        elif t == "-m" or t == "-" or not t.startswith("-") or t.startswith("--"):
+            return None
+        elif SHORT_FLAGS_WITH_C.match(t):
+            return args[i][0] if i < len(args) and not args[i][2] else None
+    return None
+
+
 def _inner_command(base: str, args: list):
     """The command string eval, ``sh -c`` or ``su -c`` will run, when it is written out, else None."""
     if base == "eval":
@@ -1243,7 +1268,7 @@ def _inner_command(base: str, args: list):
         elif t == "--" or not t.startswith(("-", "+")):
             if base != "su":
                 return None
-        elif t == "--command" or (t.startswith("-") and not t.startswith("--") and t.endswith("c")):
+        elif t == "--command" or SHORT_FLAGS_WITH_C.match(t):
             while i < len(args) and args[i][0] == "--":
                 i += 1
             return args[i][0] if i < len(args) and not args[i][2] else None
@@ -1272,6 +1297,10 @@ def _writes_of(cmd: _Cmd, incoming) -> list:
         out += [(f, incoming or "") for f in _tee_files(args)] + _written(cmd.redirs, incoming or "")
     elif base == "sed":
         out += _sed_in_place(args)
+    elif PY_CMD.match(base):                    # `python3 -c "open('f', 'w')..."`
+        body = _python_c_program(args)
+        out += [(p, body) for p in _python_writes(body)] if body else []
+        out += _written(cmd.redirs, "")
     elif base == "}":                          # `{ echo a; } > f`: the group's stdout, content unknown
         out += _written(cmd.redirs, "")
     elif base in COPIERS:
@@ -1286,6 +1315,7 @@ def _writes_of(cmd: _Cmd, incoming) -> list:
     return out
 
 
+BRACED_VAR_PATH = re.compile(r"\$\{\w+\}/[^$`]+\Z")
 VAR_THEN_PATH = re.compile(r"\$\{?\w+\}?/[^$`]+\Z")     # `$HOME/.mcp.json`: the rest is literal
 
 

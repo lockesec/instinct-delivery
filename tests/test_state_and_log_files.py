@@ -165,6 +165,63 @@ def test_stale_temp_files_are_pruned_and_fresh_ones_kept(tmp_path):
     assert not old.exists() and fresh.exists()
 
 
+def _age(path, days=30):
+    t = time.time() - days * 86400
+    os.utime(path, (t, t))
+
+
+def test_prune_leaves_the_lock_a_live_hook_holds(tmp_path):
+    ddir = tmp_path / "d"
+    lock = st.session_lock(ddir, "live")
+    assert lock is not None
+    path = st._session_file(ddir, "live")
+    lp = path.with_name(path.name + ".lock")
+    _age(lp)
+    assert st.prune_state(ddir, 7) == 0
+    assert lp.exists()
+    lock.release()
+
+
+def test_prune_removes_the_lock_of_a_session_that_is_over(tmp_path):
+    ddir = tmp_path / "d"
+    st.session_lock(ddir, "gone").release()
+    st.save_state(ddir, "gone", {"r.yaml": {"ts": "x"}})
+    path = st._session_file(ddir, "gone")
+    lp = path.with_name(path.name + ".lock")
+    _age(lp)
+    _age(path)
+    assert st.prune_state(ddir, 7) == 2
+    assert not lp.exists() and not path.exists()
+
+
+def test_prune_keeps_the_lock_of_a_session_whose_state_is_fresh(tmp_path):
+    ddir = tmp_path / "d"
+    st.session_lock(ddir, "busy").release()
+    st.save_state(ddir, "busy", {"r.yaml": {"ts": "x"}})
+    path = st._session_file(ddir, "busy")
+    lp = path.with_name(path.name + ".lock")
+    _age(lp)
+    assert st.prune_state(ddir, 7) == 0
+    assert lp.exists() and path.exists()
+
+
+def test_taking_a_lock_refreshes_its_age(tmp_path):
+    ddir = tmp_path / "d"
+    st.session_lock(ddir, "s").release()
+    path = st._session_file(ddir, "s")
+    lp = path.with_name(path.name + ".lock")
+    _age(lp)
+    st.session_lock(ddir, "s").release()
+    assert time.time() - lp.stat().st_mtime < 60
+
+
+def test_a_keep_days_of_zero_prunes_nothing(tmp_path):
+    ddir = tmp_path / "d"
+    st.save_state(ddir, "s", {"r.yaml": {"ts": "x"}})
+    assert st.prune_state(ddir, 0) == 0 and st.prune_state(ddir, -3) == 0
+    assert st._session_file(ddir, "s").exists()
+
+
 def test_the_log_and_state_files_are_created_0600(tmp_path):
     old = os.umask(0)
     try:

@@ -128,3 +128,46 @@ def test_the_sequence_rules_carry_history_in_their_cases():
         doc = yaml.safe_load((PACK / f"{name}.yaml").read_text(encoding="utf-8"))
         assert any(c.get("before") for c in doc["tests"] if c["expect"] == "fires"), name
         assert doc["after"]["within"] == 20
+
+
+DESCRIPTIONS = ["it's a \"quoted\" note", "don't", "say \"hi", "`echo '`"]
+
+
+def _anchored_shipped_rules():
+    out = []
+    for pack in sorted((PACK.parent).iterdir()):
+        if not pack.is_dir():
+            continue
+        for rule in load_rules(pack).fire:
+            if any(src.lstrip("(?:)").startswith("\\A") for src in rule.content):
+                doc = yaml.safe_load((pack / rule.file).read_text(encoding="utf-8"))
+                out.append((pack, rule, doc["tests"]))
+    return out
+
+
+def test_a_quote_in_the_bash_description_does_not_defeat_a_command_anchored_rule():
+    from instinct_delivery.match import match
+    found = _anchored_shipped_rules()
+    assert len(found) >= 4, "the shipped command-anchored rules were not found"
+    checked = 0
+    for pack, rule, cases in found:
+        for case in cases:
+            if case["expect"] != "fires" or case["tool"] != "Bash" or case.get("before"):
+                continue
+            for desc in DESCRIPTIONS:
+                ti = {**case["input"], "description": desc}
+                hits = [r.file for r, _ in match([rule], "Bash", ti, bash_writes=False)]
+                assert hits == [rule.file], (rule.file, case["input"]["command"], desc)
+                checked += 1
+    assert checked >= 40
+
+
+def test_a_rule_can_still_match_the_description_itself():
+    from instinct_delivery.match import match
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        r = Path(d)
+        (r / "d.yaml").write_text("trigger: t\naction: a\nmatch_tools: [Bash]\n"
+                                  "match_content: ['deploy to prod']\n", encoding="utf-8")
+        rules = load_rules(r).fire
+    assert match(rules, "Bash", {"command": "make", "description": "deploy to prod"})

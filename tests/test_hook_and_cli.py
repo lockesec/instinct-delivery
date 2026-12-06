@@ -24,10 +24,21 @@ def test_a_match_emits_exactly_the_context_envelope(settings, rules):
     assert "INSTINCT ACTIVATED [a" in env["hookSpecificOutput"]["additionalContext"]
 
 
-@pytest.mark.parametrize("stdin", ["", "   ", "{not json", "[1,2]", '"text"', "null"])
-def test_bad_input_is_exit_0_and_silent(settings, rules, stdin):
+@pytest.mark.parametrize("stdin", ["", "   "])
+def test_empty_input_is_exit_0_and_silent(settings, rules, stdin):
     write_rule(rules, "a", match_tools=["Edit"])
     assert _hook(stdin, settings) == (0, "", "")
+
+
+@pytest.mark.parametrize("stdin,why", [("{not json", "not valid JSON"), ("[1,2]", "not a JSON object"),
+                                       ('"text"', "not a JSON object"), ("null", "not a JSON object")])
+def test_unreadable_input_is_exit_0_but_said_and_logged(settings, rules, stdin, why):
+    write_rule(rules, "a", match_tools=["Edit"])
+    code, out, err = _hook(stdin, settings)
+    assert (code, out) == (0, "")
+    assert "NOT EVALUATED" in err and why in err
+    rows = log_rows(settings)
+    assert any(why in str(r.get("reason", r)) for r in rows)
 
 
 def test_no_match_writes_no_stdout_at_all(settings, rules):
